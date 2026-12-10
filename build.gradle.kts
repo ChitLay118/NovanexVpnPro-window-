@@ -58,7 +58,6 @@ compose.desktop {
             windows {
                 menuGroup = "NOVANEX"
                 shortcut = true
-                desktopShortcut = true
                 perUserInstall = true
                 upgradeUuid = "a7e9b4c2-6f1d-4e3a-9c8b-2d5f1e7a3b9c"
             }

@@ -1,10 +1,13 @@
-name: Build Windows EXE
+name: Build & Release Windows EXE
 
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows-exe:
@@ -88,29 +91,66 @@ jobs:
       - name: Build Portable Windows Distributable
         run: gradle createDistributable --no-daemon --stacktrace
 
-      - name: Package Portable ZIP archive
+      - name: Package Portable ZIP and Generate SHA256 Checksums
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $releaseDir = Join-Path $PWD 'release-assets'
+          if (Test-Path $releaseDir) {
+            Remove-Item -Path $releaseDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+
+          $exeSourceDir = Join-Path $PWD 'build\compose\binaries\main\exe'
+          $exeFiles = Get-ChildItem -Path $exeSourceDir -Filter '*.exe' -File
+          if (-not $exeFiles -or $exeFiles.Count -eq 0) {
+            throw "No .exe installer found in $exeSourceDir"
+          }
+          foreach ($exe in $exeFiles) {
+            Copy-Item -Path $exe.FullName -Destination (Join-Path $releaseDir $exe.Name) -Force
+          }
+
           $distDir = Join-Path $PWD 'build\compose\binaries\main\app'
           if (-not (Test-Path $distDir)) {
             throw "Distributable directory not found: $distDir"
           }
-          $zipOut = Join-Path $PWD 'build\compose\binaries\NOVANEX-VPN-Pro-windows-portable.zip'
-          if (Test-Path $zipOut) { Remove-Item $zipOut -Force }
+          $zipOut = Join-Path $releaseDir 'NovanexVPN-Windows-Portable.zip'
           Compress-Archive -Path (Join-Path $distDir '*') -DestinationPath $zipOut -CompressionLevel Optimal
-          Write-Host "Created portable archive: $zipOut"
 
-      - name: Upload Windows EXE Installer Artifact
+          $sums = New-Object System.Collections.Generic.List[string]
+          $assets = Get-ChildItem -Path $releaseDir -File | Sort-Object Name
+          foreach ($asset in $assets) {
+            $hash = (Get-FileHash -Path $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $line = "$hash  $($asset.Name)"
+            Set-Content -Path "$($asset.FullName).sha256" -Value $line -Encoding ASCII
+            $sums.Add($line)
+          }
+          Set-Content -Path (Join-Path $releaseDir 'SHA256SUMS.txt') -Value $sums -Encoding ASCII
+
+          Get-ChildItem -Path $releaseDir -File | ForEach-Object {
+            Write-Host "Release asset ready: $($_.Name) ($($_.Length) bytes)"
+          }
+
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: novanex-vpn-pro-windows-exe
-          path: build/compose/binaries/main/exe/*.exe
+          name: novanex-vpn-pro-windows-release
+          path: release-assets/*
           if-no-files-found: error
 
-      - name: Upload Windows Portable ZIP Artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          name: novanex-vpn-pro-windows-portable
-          path: build/compose/binaries/NOVANEX-VPN-Pro-windows-portable.zip
-          if-no-files-found: error
+          tag_name: v1.0.${{ github.run_number }}
+          name: NOVANEX VPN Pro v1.0.${{ github.run_number }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.exe
+            release-assets/*.zip
+            release-assets/*.sha256
+            release-assets/SHA256SUMS.txt
