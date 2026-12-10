@@ -283,9 +283,9 @@ object SingBoxManager {
         stdoutJob = scope.launch {
             runCatching {
                 BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
-                    var line: String?
-                    while (isActive && reader.readLine().also { line = it } != null) {
-                        val trimmed = line?.trim().orEmpty()
+                    while (isActive) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
                         if (trimmed.isNotEmpty()) {
                             appendLog(trimmed)
                         }
@@ -297,9 +297,9 @@ object SingBoxManager {
         stderrJob = scope.launch {
             runCatching {
                 BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8)).use { reader ->
-                    var line: String?
-                    while (isActive && reader.readLine().also { line = it } != null) {
-                        val trimmed = line?.trim().orEmpty()
+                    while (isActive) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
                         if (trimmed.isNotEmpty()) {
                             appendLog("[stderr] $trimmed")
                         }
