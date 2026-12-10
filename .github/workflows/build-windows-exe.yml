@@ -1,0 +1,116 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12'
+
+      - name: Download latest sing-box Windows binary
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+          $headers = @{
+            'User-Agent' = 'NOVANEX-VPN-Pro-CI'
+            'Accept'     = 'application/vnd.github+json'
+          }
+          if ($env:GITHUB_TOKEN) {
+            $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN"
+          }
+
+          Write-Host "Fetching latest sing-box release metadata..."
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/SagerNet/sing-box/releases/latest' -Headers $headers
+          Write-Host "Latest sing-box release: $($release.tag_name)"
+
+          $asset = $release.assets | Where-Object {
+            $_.name -like '*windows-amd64.zip' -and $_.name -notlike '*legacy*'
+          } | Select-Object -First 1
+
+          if (-not $asset) {
+            $asset = $release.assets | Where-Object { $_.name -like '*windows-amd64.zip' } | Select-Object -First 1
+          }
+          if (-not $asset) {
+            throw "Could not find a *windows-amd64.zip asset in release $($release.tag_name)"
+          }
+
+          $tempDir = Join-Path $env:RUNNER_TEMP 'sing-box-dl'
+          $zipPath = Join-Path $tempDir $asset.name
+          $extractDir = Join-Path $tempDir 'extracted'
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+
+          Write-Host "Downloading $($asset.name) from $($asset.browser_download_url)..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $singBoxExe = Get-ChildItem -Path $extractDir -Filter 'sing-box.exe' -Recurse | Select-Object -First 1
+          if (-not $singBoxExe) {
+            throw "sing-box.exe not found inside $($asset.name)"
+          }
+
+          $targetDir = Join-Path $PWD 'app-resources\windows'
+          New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+          $targetPath = Join-Path $targetDir 'sing-box.exe'
+          Copy-Item -Path $singBoxExe.FullName -Destination $targetPath -Force
+
+          $fileInfo = Get-Item $targetPath
+          Write-Host "Placed sing-box.exe at $targetPath ($($fileInfo.Length) bytes)"
+
+          Remove-Item -Path $tempDir -Recurse -Force
+
+      - name: Build Windows EXE installer
+        run: gradle packageExe --no-daemon --stacktrace
+
+      - name: Build Portable Windows Distributable
+        run: gradle createDistributable --no-daemon --stacktrace
+
+      - name: Package Portable ZIP archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $distDir = Join-Path $PWD 'build\compose\binaries\main\app'
+          if (-not (Test-Path $distDir)) {
+            throw "Distributable directory not found: $distDir"
+          }
+          $zipOut = Join-Path $PWD 'build\compose\binaries\NOVANEX-VPN-Pro-windows-portable.zip'
+          if (Test-Path $zipOut) { Remove-Item $zipOut -Force }
+          Compress-Archive -Path (Join-Path $distDir '*') -DestinationPath $zipOut -CompressionLevel Optimal
+          Write-Host "Created portable archive: $zipOut"
+
+      - name: Upload Windows EXE Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: novanex-vpn-pro-windows-exe
+          path: build/compose/binaries/main/exe/*.exe
+          if-no-files-found: error
+
+      - name: Upload Windows Portable ZIP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: novanex-vpn-pro-windows-portable
+          path: build/compose/binaries/NOVANEX-VPN-Pro-windows-portable.zip
+          if-no-files-found: error

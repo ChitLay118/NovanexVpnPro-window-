@@ -1,0 +1,10 @@
+*.iml
+.gradle/
+/.idea/
+.DS_Store
+/build/
+/out/
+/app-resources/windows/sing-box.exe
+keystore.properties
+*.jks
+*.keystore
