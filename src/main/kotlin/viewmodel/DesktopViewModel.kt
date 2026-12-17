@@ -271,12 +271,16 @@ class DesktopViewModel {
             settings = currentSettings,
             allProfiles = _profiles.value
         )
+        val proxyEndpoint = ConfigBuilder.desktopProxyEndpoint(
+            configJson = configJson,
+            fallbackPort = currentSettings.mixedPort
+        )
 
         val result = SingBoxManager.start(
             configJson = configJson,
             enableSystemProxy = currentSettings.enableSystemProxy,
-            proxyHost = "127.0.0.1",
-            proxyPort = currentSettings.mixedPort,
+            proxyHost = proxyEndpoint.host,
+            proxyPort = proxyEndpoint.port,
             clashApiPort = currentSettings.clashApiPort
         )
         result.onFailure { err ->
@@ -317,7 +321,6 @@ class DesktopViewModel {
                 val content = NetworkClient.importSubscription(NetworkClient.ALL_SERVERS_URL).getOrThrow()
                 val domain = "Free Servers"
 
-                profileRepo.deleteProfilesBySource(domain)
                 val newProfiles = ProxyParser.parseSubscription(content, domain)
                 if (newProfiles.isEmpty()) {
                     _isSyncingFreeServers.value = false
@@ -325,7 +328,9 @@ class DesktopViewModel {
                     return@launch
                 }
 
-                val current = profileRepo.loadProfiles().toMutableList()
+                val current = profileRepo.loadProfiles()
+                    .filterNot { it.sourceDomain == domain }
+                    .toMutableList()
                 current.addAll(newProfiles)
                 profileRepo.saveProfiles(current)
                 loadProfiles()
@@ -559,11 +564,12 @@ class DesktopViewModel {
                     url
                 }
 
-                profileRepo.deleteProfilesBySource(domain)
                 val parsed = ProxyParser.parseSubscription(content, domain)
                 if (parsed.isEmpty()) throw IllegalArgumentException("No valid profiles found in subscription")
 
-                val current = profileRepo.loadProfiles().toMutableList()
+                val current = profileRepo.loadProfiles()
+                    .filterNot { it.sourceDomain == domain }
+                    .toMutableList()
                 current.addAll(parsed)
                 profileRepo.saveProfiles(current)
                 loadProfiles()

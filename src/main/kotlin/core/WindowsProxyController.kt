@@ -53,9 +53,14 @@ object WindowsProxyController {
         }
         require(port in 1..65535) { "Invalid proxy port: $port" }
         val cleanHost = host.trim().ifEmpty { "127.0.0.1" }
+        val proxyAddress = if (cleanHost.contains(':') && !cleanHost.startsWith("[")) {
+            "[$cleanHost]:$port"
+        } else {
+            "$cleanHost:$port"
+        }
 
         return runCatching {
-            runRegCommand("add", REG_KEY, "/v", "ProxyServer", "/t", "REG_SZ", "/d", "$cleanHost:$port", "/f")
+            runRegCommand("add", REG_KEY, "/v", "ProxyServer", "/t", "REG_SZ", "/d", proxyAddress, "/f")
             runRegCommand("add", REG_KEY, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", proxyOverride, "/f")
             runRegCommand("add", REG_KEY, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f")
         }
