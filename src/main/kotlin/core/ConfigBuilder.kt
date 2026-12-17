@@ -15,6 +15,8 @@ object ConfigBuilder {
 
     private val prettyJson = Json { prettyPrint = true }
 
+    data class DesktopProxyEndpoint(val host: String, val port: Int)
+
     fun buildConfig(
         profile: Profile,
         settings: AppSettings,
@@ -168,9 +170,34 @@ object ConfigBuilder {
         return prettyJson.encodeToString(JsonObject.serializer(), config)
     }
 
+    fun desktopProxyEndpoint(configJson: String, fallbackPort: Int): DesktopProxyEndpoint {
+        val inbounds = Json.parseToJsonElement(configJson).jsonObject["inbounds"]?.jsonArray
+            ?.mapNotNull { it as? JsonObject }
+            .orEmpty()
+        val inbound = inbounds.firstOrNull {
+            val type = it["type"]?.jsonPrimitive?.contentOrNull
+            type == "mixed" || type == "http"
+        }
+
+        val configuredHost = inbound?.get("listen")?.jsonPrimitive?.contentOrNull
+            ?.removePrefix("[")
+            ?.removeSuffix("]")
+        val host = when {
+            configuredHost.isNullOrBlank() -> "127.0.0.1"
+            configuredHost == "0.0.0.0" || configuredHost == "*" -> "127.0.0.1"
+            configuredHost == "::" || configuredHost == "::0" -> "::1"
+            else -> configuredHost
+        }
+        val port = inbound?.get("listen_port")?.jsonPrimitive?.intOrNull
+            ?.takeIf { it in 1..65535 }
+            ?: fallbackPort
+
+        return DesktopProxyEndpoint(host, port)
+    }
+
     /**
      * Adapts an imported full sing-box JSON config for unprivileged Windows Desktop execution:
-     * - Replaces Android/privileged `tun` inbounds with a local `mixed` inbound if no `mixed`/`socks`/`http` inbound exists.
+     * - Replaces Android/privileged `tun` inbounds with a local `mixed` inbound if no `mixed`/`http` inbound exists.
      * - Ensures `route.auto_detect_interface = true` and `experimental.clash_api` is available for telemetry.
      */
     private fun patchConfigForDesktop(raw: String, settings: AppSettings): String {
@@ -182,12 +209,12 @@ object ConfigBuilder {
             ?.toMutableList()
             ?: mutableListOf()
 
-        val hasLocalProxyInbound = existingInbounds.any { inbound ->
+        val hasSystemProxyInbound = existingInbounds.any { inbound ->
             val type = inbound["type"]?.jsonPrimitive?.contentOrNull
-            type == "mixed" || type == "http" || type == "socks"
+            type == "mixed" || type == "http"
         }
 
-        if (!hasLocalProxyInbound) {
+        if (!hasSystemProxyInbound) {
             existingInbounds.add(0, buildJsonObject {
                 put("type", "mixed")
                 put("tag", "mixed-in")
@@ -202,12 +229,12 @@ object ConfigBuilder {
         routeMap["auto_detect_interface"] = JsonPrimitive(true)
         root["route"] = JsonObject(routeMap)
 
-        if (settings.clashApiPort in 1..65535 && !root.containsKey("experimental")) {
-            root["experimental"] = buildJsonObject {
-                putJsonObject("clash_api") {
-                    put("external_controller", "127.0.0.1:${settings.clashApiPort}")
-                }
-            }
+        if (settings.clashApiPort in 1..65535) {
+            val experimental = (root["experimental"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            val clashApi = (experimental["clash_api"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            clashApi["external_controller"] = JsonPrimitive("127.0.0.1:${settings.clashApiPort}")
+            experimental["clash_api"] = JsonObject(clashApi)
+            root["experimental"] = JsonObject(experimental)
         }
 
         return prettyJson.encodeToString(JsonObject.serializer(), JsonObject(root))
@@ -245,9 +272,6 @@ object ConfigBuilder {
                         }
                         put("outbound", "proxy")
                     })
-                    rules.add(buildJsonObject {
-                        put("outbound", "direct")
-                    })
                 }
             }
             "domains" -> {
@@ -278,6 +302,12 @@ object ConfigBuilder {
                     })
                 }
             }
+        }
+
+        if (settings.routingMode != "all") {
+            rules.add(buildJsonObject {
+                put("outbound", "direct")
+            })
         }
     }
 

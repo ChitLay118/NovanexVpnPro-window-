@@ -16,7 +16,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
 import java.io.File
+import java.io.IOException
 import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
@@ -185,12 +188,14 @@ object SingBoxManager {
                 // 3. Stream stdout & stderr asynchronously
                 startLogReaders(launched)
 
-                // Wait briefly to detect immediate startup failures (port bind errors, invalid credentials, etc.)
-                delay(650)
-                if (!launched.isAlive) {
-                    val exitCode = launched.exitValue()
-                    cleanupProcessHandles()
-                    return@withContext failWithError("sing-box exited immediately with code $exitCode")
+                // Wait until sing-box is actually accepting local proxy connections.
+                if (!awaitProxyListener(launched, proxyHost, proxyPort)) {
+                    val exitCode = if (launched.isAlive) null else launched.exitValue()
+                    stopInternal()
+                    val detail = exitCode?.let { " (exit code $it)" }.orEmpty()
+                    return@withContext failWithError(
+                        "sing-box did not open proxy listener at $proxyHost:$proxyPort$detail"
+                    )
                 }
 
                 // 4. Configure Windows System Proxy
@@ -252,28 +257,55 @@ object SingBoxManager {
 
     private fun validateConfig(exeFile: File, configFile: File, workingDir: File): Result<Unit> {
         return runCatching {
-            val checkProcess = ProcessBuilder(
-                exeFile.absolutePath,
-                "check",
-                "-c",
-                configFile.absolutePath
-            ).apply {
-                directory(workingDir)
-                redirectErrorStream(true)
-            }.start()
+            val outputFile = File.createTempFile("sing-box-check-", ".log", workingDir)
+            try {
+                val checkProcess = ProcessBuilder(
+                    exeFile.absolutePath,
+                    "check",
+                    "-c",
+                    configFile.absolutePath
+                ).apply {
+                    directory(workingDir)
+                    redirectErrorStream(true)
+                    redirectOutput(outputFile)
+                }.start()
 
-            val output = checkProcess.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val finished = checkProcess.waitFor(10, TimeUnit.SECONDS)
-            if (!finished) {
-                checkProcess.destroyForcibly()
-                throw IllegalStateException("sing-box check timed out after 10 seconds")
-            }
-            val code = checkProcess.exitValue()
-            if (code != 0) {
-                val detail = output.trim().ifEmpty { "Exit code $code" }
-                throw IllegalStateException("Config validation failed: $detail")
+                val finished = checkProcess.waitFor(10, TimeUnit.SECONDS)
+                if (!finished) {
+                    checkProcess.destroyForcibly()
+                    checkProcess.waitFor(2, TimeUnit.SECONDS)
+                    throw IllegalStateException("sing-box check timed out after 10 seconds")
+                }
+                val output = outputFile.readText(Charsets.UTF_8)
+                val code = checkProcess.exitValue()
+                if (code != 0) {
+                    val detail = output.trim().ifEmpty { "Exit code $code" }
+                    throw IllegalStateException("Config validation failed: $detail")
+                }
+            } finally {
+                outputFile.delete()
             }
         }
+    }
+
+    private fun awaitProxyListener(
+        proc: Process,
+        host: String,
+        port: Int,
+        timeoutMs: Long = 5_000
+    ): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (proc.isAlive && System.nanoTime() < deadline) {
+            try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(host, port), 250)
+                }
+                if (proc.isAlive) return true
+            } catch (_: IOException) {
+                Thread.sleep(100)
+            }
+        }
+        return false
     }
 
     private fun startLogReaders(proc: Process) {

@@ -60,6 +60,7 @@ compose.desktop {
                 shortcut = true
                 perUserInstall = true
                 upgradeUuid = "a7e9b4c2-6f1d-4e3a-9c8b-2d5f1e7a3b9c"
+                iconFile.set(project.file("app-resources/windows/novanex.ico"))
             }
         }
     }
